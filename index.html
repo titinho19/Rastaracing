@@ -1395,6 +1395,13 @@
             console.warn("Supabase pendiente de configurar:", err);
         }
 
+        // Escapar texto que viene de la base de datos antes de pintarlo (anti-XSS)
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
         // ENLACE SHEETDB DEL CAMPEONATO
         const SHEETDB_API = "https://sheetdb.io/api/v1/le81cjhidevs4";
 
@@ -1608,7 +1615,7 @@
             }
         }
 
-        async function fetchSetupsFromSupabase() {
+        async function fetchSetupsFromSupabase(attempt = 1) {
             const container = document.getElementById('setups-cards-container');
             if (!container) return;
 
@@ -1622,18 +1629,54 @@
                 return;
             }
 
-            const { data, error } = await supabaseClient
-                .from('setups')
-                .select('*')
-                .order('votos', { ascending: false });
+            if (attempt === 1) {
+                container.innerHTML = `<div class="text-center py-8 text-gray-400 text-xs"><i class="fa-solid fa-spinner animate-spin mr-2"></i>Cargando setups de la comunidad…</div>`;
+            }
+
+            let data = null;
+            let error = null;
+            try {
+                ({ data, error } = await supabaseClient
+                    .from('setups')
+                    .select('*')
+                    .order('votos', { ascending: false }));
+            } catch (err) {
+                error = err;
+            }
 
             if (error) {
+                // Reintentos con espera creciente: si el proyecto se está
+                // reactivando tras la pausa del plan gratuito, suele responder
+                // a los pocos minutos.
+                if (attempt < 3) {
+                    await new Promise((r) => setTimeout(r, attempt * 4000));
+                    return fetchSetupsFromSupabase(attempt + 1);
+                }
                 console.error("Error cargando setups:", error);
-                container.innerHTML = `<div class="text-center py-8 text-red-400 text-xs">Error al conectar con la tabla 'setups' de Supabase: ${error.message}</div>`;
+                const cached = JSON.parse(localStorage.getItem('rasta_setups_cache') || '[]');
+                if (cached.length) {
+                    allSetupsList = cached;
+                    renderSetupsList();
+                    container.insertAdjacentHTML('afterbegin', `
+                        <div class="mb-4 p-4 rounded-2xl bg-[#FFD000]/10 border border-[#FFD000]/40 text-center space-y-1">
+                            <p class="text-xs text-[#FFD000] font-bold">⚠ La base de datos está despertando</p>
+                            <p class="text-xs text-gray-300">Supabase pausa los proyectos gratuitos sin actividad y tarda unos minutos en reactivarse. Te mostramos la última copia guardada de los setups.</p>
+                            <button type="button" onclick="fetchSetupsFromSupabase()" class="mt-1 px-3.5 py-1.5 rounded-xl bg-[#FFD000] text-black text-xs font-hud font-bold cursor-pointer">Reintentar ahora</button>
+                        </div>`);
+                } else {
+                    container.innerHTML = `
+                        <div class="p-6 rounded-2xl bg-black/60 border border-[#FFD000]/40 text-center space-y-2">
+                            <i class="fa-solid fa-moon text-2xl text-[#FFD000]"></i>
+                            <h4 class="font-hud font-bold text-white">La base de datos está despertando</h4>
+                            <p class="text-xs text-gray-300">Supabase pausa los proyectos gratuitos tras una semana sin actividad. Si se está reactivando, en unos minutos los setups volverán solos. El resto de la web funciona con normalidad.</p>
+                            <button type="button" onclick="fetchSetupsFromSupabase()" class="px-3.5 py-1.5 rounded-xl bg-[#FFD000] text-black text-xs font-hud font-bold cursor-pointer">Reintentar ahora</button>
+                        </div>`;
+                }
                 return;
             }
 
             allSetupsList = data || [];
+            try { localStorage.setItem('rasta_setups_cache', JSON.stringify(allSetupsList)); } catch (e) { /* caché llena: ignorar */ }
             document.getElementById('stat-total-setups').textContent = allSetupsList.length;
             const totalVotes = allSetupsList.reduce((acc, s) => acc + (s.votos || 0), 0);
             document.getElementById('stat-total-votes').textContent = totalVotes;
@@ -1683,14 +1726,14 @@
                     <div class="space-y-1">
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="px-2 py-0.5 rounded text-[10px] font-hud font-bold ${badgeStyle}">
-                                ${cat}
+                                ${escapeHtml(cat)}
                             </span>
-                            <h4 class="font-hud font-bold text-base text-white">${setup.coche}</h4>
-                            <span class="text-xs text-[#FFD000] font-semibold">• ${setup.circuito}</span>
+                            <h4 class="font-hud font-bold text-base text-white">${escapeHtml(setup.coche)}</h4>
+                            <span class="text-xs text-[#FFD000] font-semibold">• ${escapeHtml(setup.circuito)}</span>
                         </div>
                         <div class="flex flex-wrap items-center gap-4 text-xs text-gray-400 pt-1">
-                            <span><i class="fa-solid fa-user-astronaut text-[#FFD000] mr-1"></i>Piloto: <strong class="text-gray-200">${setup.piloto}</strong></span>
-                            ${setup.tiempo_vuelta ? `<span><i class="fa-solid fa-stopwatch text-[#FFD000] mr-1"></i>Tiempo: <strong class="text-[#FFF4B8] font-mono">${setup.tiempo_vuelta}</strong></span>` : ''}
+                            <span><i class="fa-solid fa-user-astronaut text-[#FFD000] mr-1"></i>Piloto: <strong class="text-gray-200">${escapeHtml(setup.piloto)}</strong></span>
+                            ${setup.tiempo_vuelta ? `<span><i class="fa-solid fa-stopwatch text-[#FFD000] mr-1"></i>Tiempo: <strong class="text-[#FFF4B8] font-mono">${escapeHtml(setup.tiempo_vuelta)}</strong></span>` : ''}
                         </div>
                     </div>
 
@@ -1700,7 +1743,7 @@
                             <span>${setup.votos || 0}</span>
                         </button>
 
-                        <a href="${setup.archivo_url}" download target="_blank" class="px-4 py-2 rounded-xl bg-[#FFD000] hover:bg-[#e5ba00] text-black font-hud font-black text-xs uppercase tracking-wider flex items-center gap-1.5 transition shadow-[0_0_15px_rgba(255,208,0,0.3)]">
+                        <a href="${escapeHtml(setup.archivo_url)}" download target="_blank" class="px-4 py-2 rounded-xl bg-[#FFD000] hover:bg-[#e5ba00] text-black font-hud font-black text-xs uppercase tracking-wider flex items-center gap-1.5 transition shadow-[0_0_15px_rgba(255,208,0,0.3)]">
                             <i class="fa-solid fa-download"></i>
                             <span>Descargar</span>
                         </a>
